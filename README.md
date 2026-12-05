@@ -25,6 +25,12 @@ Open http://localhost:3000 and press **GO**. Speeds measured on localhost are no
 
 Every later push to `main` redeploys the site.
 
+## Accuracy and limits
+
+- Everything is measured against one Vercel region (`fra1`, Frankfurt, set in `vercel.json`). Services like fast.com use CDN servers inside or near your ISP, so expect higher ping here, and lower throughput on fast links, the farther you are from Frankfurt. Change `regions` in `vercel.json` to move the test server.
+- Vercel compresses responses, so the download payload is fresh random data that cannot be compressed. Otherwise the reported download speed would be inflated.
+- Ping includes the serverless function's processing time, so it reads somewhat higher than raw network latency.
+
 ## How it works
 
 | Route | Purpose |

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ComponentType, type SVGProps } from "react";
-import { GlobeIcon, PinIcon, ServerIcon } from "./icons";
+import { GaugeLogo, GlobeIcon, PinIcon, ServerIcon } from "./icons";
 import type { ConnectionInfo } from "@/lib/types";
 
 function Row({
@@ -62,6 +62,13 @@ export default function InfoBar() {
         <Row Icon={GlobeIcon} label="IP address" value={info?.ip ?? fallback} loading={loading} mono />
         <Row Icon={PinIcon} label="Location" value={location} loading={loading} />
         <Row Icon={ServerIcon} label="Provider" value={info?.isp ?? fallback} loading={loading} />
+        <Row
+          Icon={GaugeLogo}
+          label="Test server"
+          value={info ? (info.server ? `Vercel ${info.server}` : "Local") : fallback}
+          loading={loading}
+          mono
+        />
       </dl>
     </section>
   );

@@ -4,6 +4,8 @@ export type ConnectionInfo = {
   region: string | null;
   country: string | null;
   isp: string;
+  /** Vercel region code serving the test (e.g. "fra1"), null when not on Vercel. */
+  server: string | null;
 };
 
 export type TestResult = {

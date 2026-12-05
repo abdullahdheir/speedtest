@@ -15,6 +15,7 @@ const UPLOAD_STREAMS = 3;
 // Vercel rejects function request bodies over 4.5 MB; stay at 4 MB.
 const UPLOAD_REQUEST_BYTES = 4_000_000;
 const PING_COUNT = 10;
+const PING_WARMUPS = 3;
 
 export type ProgressCallback = (mbps: number) => void;
 
@@ -147,7 +148,11 @@ function uploadWorker(addBytes: (n: number) => void, signal: AbortSignal): Promi
   });
 }
 
-/** Times PING_COUNT round trips after one warm-up request. */
+/**
+ * Times PING_COUNT round trips after PING_WARMUPS warm-up requests. The
+ * warm-ups absorb connection setup and serverless cold starts, which on
+ * Vercel added seconds to the first few round trips.
+ */
 export async function measurePing(signal: AbortSignal): Promise<{ pingMs: number; jitterMs: number }> {
   const once = async () => {
     const t0 = performance.now();
@@ -155,7 +160,7 @@ export async function measurePing(signal: AbortSignal): Promise<{ pingMs: number
     return performance.now() - t0;
   };
 
-  await once(); // warm-up: DNS, TLS, connection setup
+  for (let i = 0; i < PING_WARMUPS; i++) await once();
   const times: number[] = [];
   for (let i = 0; i < PING_COUNT; i++) times.push(await once());
 
