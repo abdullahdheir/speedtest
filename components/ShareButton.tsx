@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CheckIcon, ShareIcon } from "./icons";
 import { formatMbps } from "@/lib/speedtest";
 import type { TestResult } from "@/lib/types";
 
@@ -55,8 +56,9 @@ export default function ShareButton({ result }: { result: TestResult }) {
     <button
       type="button"
       onClick={share}
-      className="rounded-full border border-zinc-700 px-5 py-2 text-sm font-medium hover:bg-zinc-800"
+      className="inline-flex h-12 items-center gap-2 rounded-full border border-line-strong px-6 text-sm font-semibold transition-colors duration-200 hover:bg-surface-2"
     >
+      {status === "copied" ? <CheckIcon className="text-ping" /> : <ShareIcon />}
       {status === "copied" ? "Copied!" : status === "failed" ? "Copy failed" : "Share result"}
     </button>
   );

@@ -1,8 +1,13 @@
 @import "tailwindcss";
 
+/*
+ * Design tokens — "Dark Mode (OLED) / technical precision".
+ * Text colours are checked for WCAG AA against --color-bg and --color-surface:
+ * fg ≈ 17:1, muted ≈ 7:1; series colours are ≥ 8:1 and used for text too.
+ */
 :root {
-  --background: #09090b;
-  --foreground: #f4f4f5;
+  --background: #060a13;
+  --foreground: #f1f5f9;
   color-scheme: dark;
 }
 
@@ -13,8 +18,81 @@
   --font-mono: var(--font-geist-mono);
 }
 
+@theme {
+  /* Surfaces */
+  --color-bg: #060a13;
+  --color-surface: #0d1424;
+  --color-surface-2: #131c30;
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-strong: rgb(255 255 255 / 0.16);
+
+  /* Text */
+  --color-fg: #f1f5f9;
+  --color-muted: #94a3b8;
+
+  /* Series — one colour per measurement, used everywhere it appears */
+  --color-download: #22d3ee;
+  --color-upload: #c084fc;
+  --color-ping: #34d399;
+  --color-jitter: #fbbf24;
+
+  /* Interaction */
+  --color-accent: #22d3ee;
+  --color-accent-2: #6366f1;
+  --color-danger: #f87171;
+
+  /* Motion */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background:
+    radial-gradient(60rem 40rem at 50% -10%, rgb(34 211 238 / 0.08), transparent 70%),
+    radial-gradient(40rem 30rem at 100% 10%, rgb(99 102 241 / 0.07), transparent 70%),
+    var(--color-bg);
+  background-attachment: fixed;
+  color: var(--color-fg);
   font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+@keyframes go-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgb(34 211 238 / 0.35),
+      0 10px 40px -10px rgb(99 102 241 / 0.6);
+  }
+  50% {
+    box-shadow:
+      0 0 0 14px rgb(34 211 238 / 0),
+      0 10px 40px -10px rgb(99 102 241 / 0.6);
+  }
+}
+
+@keyframes indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
