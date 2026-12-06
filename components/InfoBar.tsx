@@ -42,13 +42,21 @@ export default function InfoBar() {
 
   useEffect(() => {
     const controller = new AbortController();
+    let unmounted = false;
+    // On a lossy connection the request can go unanswered; give up after 15 s.
+    const timer = setTimeout(() => controller.abort(), 15_000);
     fetch("/api/info", { cache: "no-store", signal: controller.signal })
       .then((res) => (res.ok ? (res.json() as Promise<ConnectionInfo>) : Promise.reject(res.status)))
       .then(setInfo)
       .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
-    return () => controller.abort();
+        if (!unmounted) setFailed(true);
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      unmounted = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
   const loading = !info && !failed;

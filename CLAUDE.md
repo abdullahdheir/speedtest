@@ -20,7 +20,7 @@ No test runner is configured. To check the API routes, run `npm run build && npm
 Everything is measured against the site's own route handlers: there is no third-party speed service and no database.
 
 - **`lib/speedtest.ts`** is the client engine, and `runSpeedTest` runs three phases:
-  - **Ping:** three warm-up `GET /api/ping` requests (they absorb connection setup and function cold starts), then 10 timed round trips. Ping is the median; jitter is the mean absolute difference between consecutive round trips.
+  - **Ping:** three warm-up `GET /api/ping` requests (they absorb connection setup and function cold starts), then 10 timed round trips. Ping is the median; jitter is the mean absolute difference between consecutive round trips. Each ping is capped at 5 s and the whole phase at 15 s. Lost pings are skipped, and the test fails with a clear message only if none returned. On lossy connections a request can go unanswered forever, so every network wait in the engine needs a time limit. The throughput phases are already bounded by their 10 s abort.
   - **Download and upload:** `measureThroughput` runs N parallel workers (4 download, 3 upload) for a fixed 10 s, adding received or sent bytes to a shared counter that is sampled every 200 ms.
     - The gauge shows the speed over the last 1 s.
     - The final figure is the average after discarding the first 20% of the phase (TCP ramp-up).

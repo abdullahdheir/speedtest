@@ -148,28 +148,74 @@ function uploadWorker(addBytes: (n: number) => void, signal: AbortSignal): Promi
   });
 }
 
+/** One ping may take at most this long before it counts as lost. */
+const PING_TIMEOUT_MS = 5_000;
+/** The whole ping phase (warm-ups included) stops collecting after this. */
+const PING_PHASE_MS = 15_000;
+
 /**
- * Times PING_COUNT round trips after PING_WARMUPS warm-up requests. The
- * warm-ups absorb connection setup and serverless cold starts, which on
+ * A signal that aborts when `outer` aborts or after `ms`, whichever is first.
+ * Hand-rolled instead of AbortSignal.any/timeout for older Safari.
+ */
+function withTimeout(outer: AbortSignal, ms: number) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, ms);
+  outer.addEventListener("abort", abort);
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      outer.removeEventListener("abort", abort);
+    },
+  };
+}
+
+/**
+ * Times up to PING_COUNT round trips after PING_WARMUPS warm-up requests.
+ * The warm-ups absorb connection setup and serverless cold starts, which on
  * Vercel added seconds to the first few round trips.
+ *
+ * Each request is capped at PING_TIMEOUT_MS and the phase at PING_PHASE_MS:
+ * on lossy connections a single request can go unanswered forever, which
+ * used to stall the whole test. Lost pings are skipped; the result uses the
+ * pings that did return, and the phase fails only if none did.
  */
 export async function measurePing(signal: AbortSignal): Promise<{ pingMs: number; jitterMs: number }> {
-  const once = async () => {
+  const deadline = performance.now() + PING_PHASE_MS;
+
+  /** Round-trip time in ms, or null if the ping was lost or failed. */
+  const once = async (): Promise<number | null> => {
+    const budget = Math.min(PING_TIMEOUT_MS, deadline - performance.now());
+    if (budget <= 0) return null;
+    const timeout = withTimeout(signal, budget);
     const t0 = performance.now();
-    await fetch(`/api/ping?r=${cacheBust()}`, { cache: "no-store", signal });
-    return performance.now() - t0;
+    try {
+      const res = await fetch(`/api/ping?r=${cacheBust()}`, { cache: "no-store", signal: timeout.signal });
+      return res.ok ? performance.now() - t0 : null;
+    } catch {
+      if (signal.aborted) throw abortError();
+      return null;
+    } finally {
+      timeout.clear();
+    }
   };
 
-  for (let i = 0; i < PING_WARMUPS; i++) await once();
+  for (let i = 0; i < PING_WARMUPS && performance.now() < deadline; i++) await once();
   const times: number[] = [];
-  for (let i = 0; i < PING_COUNT; i++) times.push(await once());
+  for (let i = 0; i < PING_COUNT && performance.now() < deadline; i++) {
+    const t = await once();
+    if (t !== null) times.push(t);
+  }
+  if (signal.aborted) throw abortError();
+  if (times.length === 0) throw new Error("The test server did not answer. Check your connection and try again.");
 
   const sorted = [...times].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   const pingMs = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   let diffs = 0;
   for (let i = 1; i < times.length; i++) diffs += Math.abs(times[i] - times[i - 1]);
-  const jitterMs = diffs / (times.length - 1);
+  const jitterMs = times.length > 1 ? diffs / (times.length - 1) : 0;
   return { pingMs, jitterMs };
 }
 
