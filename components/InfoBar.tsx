@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ComponentType, type SVGProps } from "react";
 import { GaugeLogo, GlobeIcon, PinIcon, ServerIcon } from "./icons";
+import { getTestServer } from "@/lib/speedtest";
 import type { ConnectionInfo } from "@/lib/types";
 
 function Row({
@@ -39,6 +40,8 @@ function Row({
 export default function InfoBar() {
   const [info, setInfo] = useState<ConnectionInfo | null>(null);
   const [failed, setFailed] = useState(false);
+  // undefined = still looking up, null = unknown
+  const [server, setServer] = useState<string | null | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -52,6 +55,9 @@ export default function InfoBar() {
         if (!unmounted) setFailed(true);
       })
       .finally(() => clearTimeout(timer));
+    getTestServer(controller.signal).then((colo) => {
+      if (!unmounted) setServer(colo);
+    });
     return () => {
       unmounted = true;
       clearTimeout(timer);
@@ -73,8 +79,8 @@ export default function InfoBar() {
         <Row
           Icon={GaugeLogo}
           label="Test server"
-          value={info ? (info.server ? `Vercel ${info.server}` : "Local") : fallback}
-          loading={loading}
+          value={server ?? "Nearest available"}
+          loading={server === undefined}
           mono
         />
       </dl>

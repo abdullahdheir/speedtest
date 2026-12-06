@@ -10,12 +10,12 @@ export default function Home() {
         </span>
         <div>
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Speed Test</h1>
-          <p className="text-sm text-muted">Download, upload, ping and jitter, measured against this site&apos;s own server.</p>
+          <p className="text-sm text-muted">Download, upload, ping and jitter, measured against a server near you.</p>
         </div>
       </header>
       <SpeedTest />
       <footer className="pt-2 text-center text-xs text-muted">
-        Results depend on your device, network and distance to the server.
+        Results depend on your device and network.
       </footer>
     </main>
   );

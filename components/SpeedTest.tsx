@@ -18,9 +18,6 @@ import {
 } from "@/lib/history";
 import type { Phase, TestResult } from "@/lib/types";
 
-/** Display-only: matches PHASE_MS in lib/speedtest.ts, used for the progress bars. */
-const EXPECTED_PHASE_MS = 10_000;
-
 type Step = "ping" | "download" | "upload";
 const STEPS: { id: Step; label: string; color: string }[] = [
   { id: "ping", label: "Ping", color: "bg-ping" },
@@ -56,7 +53,6 @@ export default function SpeedTest() {
   const [result, setResult] = useState<TestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
-  const phaseStartRef = useRef(0);
 
   const rawHistory = useSyncExternalStore(subscribeHistory, getHistorySnapshot, getServerHistorySnapshot);
   const history = useMemo(() => parseHistory(rawHistory), [rawHistory]);
@@ -75,14 +71,13 @@ export default function SpeedTest() {
       const final = await runSpeedTest(
         {
           onPhase: (p) => {
-            phaseStartRef.current = performance.now();
             setPhase(p);
             setLive(0);
             setProgress(0);
           },
-          onProgress: (mbps) => {
+          onProgress: (mbps, fraction) => {
             setLive(mbps);
-            setProgress(Math.min(1, (performance.now() - phaseStartRef.current) / EXPECTED_PHASE_MS));
+            setProgress(fraction);
           },
           onPartial: (p) => setPartial((prev) => ({ ...prev, ...p })),
         },

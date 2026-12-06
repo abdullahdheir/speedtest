@@ -1,229 +1,47 @@
+import type { MeasurementConfig } from "@cloudflare/speedtest";
 import type { TestResult } from "./types";
 
-/** How long each throughput phase runs. */
-const PHASE_MS = 10_000;
-/** Sampling interval for the byte counter. */
-const SAMPLE_MS = 200;
-/** Share of each phase discarded as TCP ramp-up before averaging. */
-const WARMUP_FRACTION = 0.2;
-/** Window used for the live (gauge) speed. */
-const LIVE_WINDOW_MS = 1_000;
-
-const DOWNLOAD_STREAMS = 4;
-const DOWNLOAD_REQUEST_BYTES = 25 * 1024 * 1024; // server caps at 25 MB
-const UPLOAD_STREAMS = 3;
-// Vercel rejects function request bodies over 4.5 MB; stay at 4 MB.
-const UPLOAD_REQUEST_BYTES = 4_000_000;
-const PING_COUNT = 10;
-const PING_WARMUPS = 3;
-
-export type ProgressCallback = (mbps: number) => void;
-
-type Sample = { t: number; bytes: number };
-
-const toMbps = (bytes: number, ms: number) => (ms > 0 ? (bytes * 8) / (ms / 1000) / 1e6 : 0);
-
-function cacheBust() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function abortError() {
-  return new DOMException("Test cancelled", "AbortError");
-}
-
 /**
- * Runs `worker` streams in parallel for PHASE_MS, sampling a shared byte
- * counter every SAMPLE_MS. Returns the average speed after the warm-up share.
- */
-async function measureThroughput(
-  streams: number,
-  worker: (addBytes: (n: number) => void, signal: AbortSignal) => Promise<void>,
-  onProgress: ProgressCallback,
-  outer: AbortSignal,
-): Promise<number> {
-  if (outer.aborted) throw abortError();
-
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  outer.addEventListener("abort", stop);
-
-  let total = 0;
-  const addBytes = (n: number) => {
-    total += n;
-  };
-  const start = performance.now();
-  const samples: Sample[] = [{ t: 0, bytes: 0 }];
-
-  const timer = setInterval(() => {
-    const t = performance.now() - start;
-    samples.push({ t, bytes: total });
-    const ref = [...samples].reverse().find((s) => t - s.t >= LIVE_WINDOW_MS) ?? samples[0];
-    onProgress(toMbps(total - ref.bytes, t - ref.t));
-  }, SAMPLE_MS);
-
-  const deadline = setTimeout(stop, PHASE_MS);
-
-  const workers = Array.from({ length: streams }, async () => {
-    while (!controller.signal.aborted) {
-      try {
-        await worker(addBytes, controller.signal);
-      } catch {
-        if (controller.signal.aborted) return;
-        // Transient network error: back off briefly, then retry.
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
-  });
-
-  await Promise.all(workers);
-  clearInterval(timer);
-  clearTimeout(deadline);
-  outer.removeEventListener("abort", stop);
-
-  if (outer.aborted) throw abortError();
-
-  const end = performance.now() - start;
-  samples.push({ t: end, bytes: total });
-  const cut = end * WARMUP_FRACTION;
-  const from = samples.find((s) => s.t >= cut) ?? samples[0];
-  return toMbps(total - from.bytes, end - from.t);
-}
-
-async function downloadWorker(addBytes: (n: number) => void, signal: AbortSignal) {
-  const res = await fetch(`/api/download?bytes=${DOWNLOAD_REQUEST_BYTES}&r=${cacheBust()}`, {
-    cache: "no-store",
-    signal,
-  });
-  if (!res.ok || !res.body) throw new Error(`Download failed: ${res.status}`);
-  const reader = res.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    addBytes(value.byteLength);
-  }
-}
-
-let uploadPayload: Blob | null = null;
-
-function getUploadPayload(): Blob {
-  if (!uploadPayload) {
-    // Random bytes so nothing along the way can compress the body.
-    const bytes = new Uint8Array(UPLOAD_REQUEST_BYTES);
-    for (let i = 0; i < bytes.length; i += 65_536) {
-      crypto.getRandomValues(bytes.subarray(i, i + 65_536));
-    }
-    uploadPayload = new Blob([bytes], { type: "application/octet-stream" });
-  }
-  return uploadPayload;
-}
-
-function uploadWorker(addBytes: (n: number) => void, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    let reported = 0;
-    const onAbort = () => xhr.abort();
-    signal.addEventListener("abort", onAbort);
-    const cleanup = () => signal.removeEventListener("abort", onAbort);
-
-    xhr.upload.onprogress = (e) => {
-      addBytes(e.loaded - reported);
-      reported = e.loaded;
-    };
-    xhr.onload = () => {
-      cleanup();
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`Upload failed: ${xhr.status}`));
-    };
-    xhr.onerror = () => {
-      cleanup();
-      reject(new Error("Upload failed"));
-    };
-    xhr.onabort = () => {
-      cleanup();
-      resolve();
-    };
-
-    xhr.open("POST", `/api/upload?r=${cacheBust()}`);
-    xhr.send(getUploadPayload());
-  });
-}
-
-/** One ping may take at most this long before it counts as lost. */
-const PING_TIMEOUT_MS = 5_000;
-/** The whole ping phase (warm-ups included) stops collecting after this. */
-const PING_PHASE_MS = 15_000;
-
-/**
- * A signal that aborts when `outer` aborts or after `ms`, whichever is first.
- * Hand-rolled instead of AbortSignal.any/timeout for older Safari.
- */
-function withTimeout(outer: AbortSignal, ms: number) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  const timer = setTimeout(abort, ms);
-  outer.addEventListener("abort", abort);
-  return {
-    signal: controller.signal,
-    clear: () => {
-      clearTimeout(timer);
-      outer.removeEventListener("abort", abort);
-    },
-  };
-}
-
-/**
- * Times up to PING_COUNT round trips after PING_WARMUPS warm-up requests.
- * The warm-ups absorb connection setup and serverless cold starts, which on
- * Vercel added seconds to the first few round trips.
+ * Speed test engine: a thin wrapper around Cloudflare's open-source
+ * `@cloudflare/speedtest` package, which measures against the nearest
+ * Cloudflare data centre (speed.cloudflare.com/__down and /__up).
  *
- * Each request is capped at PING_TIMEOUT_MS and the phase at PING_PHASE_MS:
- * on lossy connections a single request can go unanswered forever, which
- * used to stall the whole test. Lost pings are skipped; the result uses the
- * pings that did return, and the phase fails only if none did.
+ * Sequence: unloaded latency, then download, then upload. Each direction
+ * ramps up through growing request sizes and stops ramping once a request
+ * takes ≥ 1 s (`bandwidthFinishRequestDuration`); the reported bandwidth is
+ * the 90th percentile of the per-request samples. The sets below are sized
+ * so a ~1 Mbps line still finishes each direction in about 10 s: the set that
+ * first crosses 1 s per request has few requests.
  */
-export async function measurePing(signal: AbortSignal): Promise<{ pingMs: number; jitterMs: number }> {
-  const deadline = performance.now() + PING_PHASE_MS;
+const MEASUREMENTS: MeasurementConfig[] = [
+  { type: "latency", numPackets: 20 },
+  { type: "download", bytes: 1e5, count: 5 },
+  { type: "download", bytes: 2.5e5, count: 3 },
+  { type: "download", bytes: 1e6, count: 4 },
+  { type: "download", bytes: 1e7, count: 4 },
+  { type: "download", bytes: 2.5e7, count: 3 },
+  { type: "download", bytes: 1e8, count: 2 },
+  { type: "download", bytes: 2.5e8, count: 2 },
+  { type: "upload", bytes: 1e5, count: 5 },
+  { type: "upload", bytes: 2.5e5, count: 3 },
+  { type: "upload", bytes: 1e6, count: 4 },
+  { type: "upload", bytes: 1e7, count: 3 },
+  { type: "upload", bytes: 2.5e7, count: 2 },
+  { type: "upload", bytes: 5e7, count: 2 },
+];
 
-  /** Round-trip time in ms, or null if the ping was lost or failed. */
-  const once = async (): Promise<number | null> => {
-    const budget = Math.min(PING_TIMEOUT_MS, deadline - performance.now());
-    if (budget <= 0) return null;
-    const timeout = withTimeout(signal, budget);
-    const t0 = performance.now();
-    try {
-      const res = await fetch(`/api/ping?r=${cacheBust()}`, { cache: "no-store", signal: timeout.signal });
-      return res.ok ? performance.now() - t0 : null;
-    } catch {
-      if (signal.aborted) throw abortError();
-      return null;
-    } finally {
-      timeout.clear();
-    }
-  };
+/** A request taking longer than this is aborted and skipped, so a lost request can't stall the test. */
+const ABORT_REQUEST_MS = 20_000;
+/** The whole test ends with what it has after this long. */
+const ABORT_TEST_MS = 90_000;
 
-  for (let i = 0; i < PING_WARMUPS && performance.now() < deadline; i++) await once();
-  const times: number[] = [];
-  for (let i = 0; i < PING_COUNT && performance.now() < deadline; i++) {
-    const t = await once();
-    if (t !== null) times.push(t);
-  }
-  if (signal.aborted) throw abortError();
-  if (times.length === 0) throw new Error("The test server did not answer. Check your connection and try again.");
+const PLANNED = {
+  download: MEASUREMENTS.filter((m) => m.type === "download").reduce((n, m) => n + ("count" in m ? m.count : 0), 0),
+  upload: MEASUREMENTS.filter((m) => m.type === "upload").reduce((n, m) => n + ("count" in m ? m.count : 0), 0),
+};
 
-  const sorted = [...times].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  const pingMs = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  let diffs = 0;
-  for (let i = 1; i < times.length; i++) diffs += Math.abs(times[i] - times[i - 1]);
-  const jitterMs = times.length > 1 ? diffs / (times.length - 1) : 0;
-  return { pingMs, jitterMs };
-}
-
-export const measureDownload = (onProgress: ProgressCallback, signal: AbortSignal) =>
-  measureThroughput(DOWNLOAD_STREAMS, downloadWorker, onProgress, signal);
-
-export const measureUpload = (onProgress: ProgressCallback, signal: AbortSignal) =>
-  measureThroughput(UPLOAD_STREAMS, uploadWorker, onProgress, signal);
+/** `mbps` is the latest sample; `fraction` (0–1) is how far through the planned requests the phase is. */
+export type ProgressCallback = (mbps: number, fraction: number) => void;
 
 export type TestCallbacks = {
   onPhase: (phase: "ping" | "download" | "upload") => void;
@@ -231,21 +49,114 @@ export type TestCallbacks = {
   onPartial: (partial: Partial<TestResult>) => void;
 };
 
-/** Full test: ping/jitter, then download, then upload. */
+function abortError() {
+  return new DOMException("Test cancelled", "AbortError");
+}
+
+const toMbps = (bps: number | undefined) => (bps ?? 0) / 1e6;
+
+/** Full test: latency/jitter, then download, then upload. */
 export async function runSpeedTest(cb: TestCallbacks, signal: AbortSignal): Promise<TestResult> {
-  cb.onPhase("ping");
-  const { pingMs, jitterMs } = await measurePing(signal);
-  cb.onPartial({ pingMs, jitterMs });
+  if (signal.aborted) throw abortError();
+  // Browser-only module: load it on demand, never during server rendering.
+  const { default: SpeedTest } = await import("@cloudflare/speedtest");
 
-  cb.onPhase("download");
-  const downloadMbps = await measureDownload(cb.onProgress, signal);
-  cb.onPartial({ downloadMbps });
+  const engine = new SpeedTest({
+    autoStart: false,
+    measurements: MEASUREMENTS,
+    // Don't send each visitor's results to Cloudflare's results endpoint.
+    logAimApiUrl: null,
+    // Extra latency probes during transfers compete for bandwidth on slow lines.
+    measureDownloadLoadedLatency: false,
+    measureUploadLoadedLatency: false,
+    abortRequestDuration: ABORT_REQUEST_MS,
+    abortTestDuration: ABORT_TEST_MS,
+  });
 
-  cb.onPhase("upload");
-  const uploadMbps = await measureUpload(cb.onProgress, signal);
-  cb.onPartial({ uploadMbps });
+  return new Promise<TestResult>((resolve, reject) => {
+    let phase: "ping" | "download" | "upload" | null = null;
+    let lastError: string | null = null;
 
-  return { timestamp: Date.now(), downloadMbps, uploadMbps, pingMs, jitterMs };
+    const onAbort = () => {
+      engine.pause();
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const reportPing = () => {
+      const r = engine.results;
+      const pingMs = r.getUnloadedLatency();
+      if (pingMs !== undefined) cb.onPartial({ pingMs, jitterMs: r.getUnloadedJitter() ?? 0 });
+    };
+
+    engine.onPhaseChange = ({ measurement }) => {
+      const next =
+        measurement.type === "latency"
+          ? "ping"
+          : measurement.type === "download"
+            ? "download"
+            : measurement.type === "upload"
+              ? "upload"
+              : null;
+      if (!next || next === phase) return;
+      if (phase === "ping") reportPing();
+      if (phase === "download") cb.onPartial({ downloadMbps: toMbps(engine.results.getDownloadBandwidth()) });
+      phase = next;
+      cb.onPhase(next);
+    };
+
+    engine.onResultsChange = ({ type }) => {
+      const r = engine.results;
+      if (type === "latency") reportPing();
+      if (type === "download" || type === "upload") {
+        const points = type === "download" ? r.getDownloadBandwidthPoints() : r.getUploadBandwidthPoints();
+        const last = points?.at(-1);
+        cb.onProgress(toMbps(last?.bps), Math.min(1, (points?.length ?? 0) / PLANNED[type]));
+      }
+    };
+
+    engine.onError = (message) => {
+      // Most errors don't stop the engine; keep the last one for a failed result.
+      lastError = message;
+    };
+
+    engine.onFinish = (results) => {
+      signal.removeEventListener("abort", onAbort);
+      const s = results.getSummary();
+      if (s.download === undefined || s.upload === undefined || s.latency === undefined) {
+        reject(
+          new Error(
+            lastError
+              ? `Could not complete the test (${lastError}).`
+              : "Could not complete the test on this connection. Try again.",
+          ),
+        );
+        return;
+      }
+      resolve({
+        timestamp: Date.now(),
+        downloadMbps: toMbps(s.download),
+        uploadMbps: toMbps(s.upload),
+        pingMs: s.latency,
+        jitterMs: s.jitter ?? 0,
+      });
+    };
+
+    engine.play();
+  });
+}
+
+/** Looks up which Cloudflare data centre will serve the test (e.g. "ZDM"), or null. */
+export async function getTestServer(signal: AbortSignal): Promise<string | null> {
+  try {
+    // Browsers don't receive the cf-meta-colo header (curl does), so read the
+    // edge trace instead: plain text with a "colo=XXX" line, CORS-readable.
+    const res = await fetch("https://speed.cloudflare.com/cdn-cgi/trace", { cache: "no-store", signal });
+    if (!res.ok) return null;
+    return /^colo=(\w+)$/m.exec(await res.text())?.[1] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function formatMbps(mbps: number): string {

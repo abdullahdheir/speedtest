@@ -46,7 +46,6 @@ export async function GET() {
     region: decode(h.get("x-vercel-ip-country-region")),
     country: decode(h.get("x-vercel-ip-country")),
     isp: await lookupIsp(ip),
-    server: process.env.VERCEL_REGION ?? null,
   };
 
   return Response.json(info, { headers: { "Cache-Control": "no-store" } });
